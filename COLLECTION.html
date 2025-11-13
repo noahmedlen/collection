@@ -1,0 +1,400 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Comic Collection Tracker</title>
+
+<!-- iOS web-app meta & icon (replace icon.png when ready) -->
+<link rel="apple-touch-icon" href="icon.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="My Collection">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+
+<style>
+  :root{
+    --max-width:760px;
+    --accent:#007aff;
+    --muted:#cfcfcf;
+    --card:#f0f0f0;
+  }
+  html,body{height:100%;margin:0;}
+  body{
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif;
+    background:#f8f9fa;color:#222;padding:1rem;display:flex;justify-content:center;
+  }
+  .app{width:100%;max-width:var(--max-width);}
+  img.header{width:100%;height:auto;border-radius:10px;object-fit:cover;margin-bottom:1rem}
+  h1{text-align:center;margin:0 0 1rem 0;font-size:1.15rem}
+  form{background:#fff;border:1px solid var(--muted);border-radius:10px;padding:.8rem;margin-bottom:1rem}
+  label{display:block;font-size:.9rem;margin-top:.25rem}
+  input[type="text"]{width:100%;padding:.45rem;border-radius:6px;border:1px solid var(--muted);box-sizing:border-box;margin-top:.25rem}
+  button[type="submit"]{margin-top:.5rem;background:var(--accent);color:#fff;border:none;padding:.45rem .7rem;border-radius:8px;cursor:pointer}
+  .tools{display:flex;gap:.5rem;margin-bottom:1rem;flex-wrap:wrap}
+  .tools button{flex:1;padding:.5rem;border-radius:6px;border:none;cursor:pointer}
+  #exportBtn{background:#17a2b8;color:#fff}
+  #importBtn{background:#ffc107;color:#222}
+  details{background:#fff;border:1px solid var(--muted);border-radius:10px;padding:.5rem 1rem;margin-bottom:1rem;box-shadow:0 1px 3px rgba(0,0,0,.04)}
+  summary{list-style:none;cursor:pointer;font-weight:600;display:flex;justify-content:space-between;align-items:center;padding:.25rem 0}
+  .button-group{display:flex;gap:.5rem}
+  .edit-title-btn,.add-issues-btn{background:#28a745;color:#fff;border:none;padding:.25rem .5rem;border-radius:6px;font-size:.85rem;cursor:pointer}
+  .issues-grid{display:grid;gap:.5rem;margin-top:.5rem;grid-template-columns:repeat(2,1fr)}
+  @media(min-width:520px){.issues-grid{grid-template-columns:repeat(3,1fr)}}
+  .issue{background:var(--card);border-radius:10px;padding:.4rem;display:flex;flex-direction:column;align-items:center}
+  .issue-header{width:100%;display:flex;justify-content:space-between;align-items:center;margin-bottom:.3rem}
+  .issue-header .left{display:flex;gap:.35rem;align-items:center}
+  .issue img{width:80px;height:auto;border-radius:6px;margin-bottom:.3rem;transition:filter .25s ease;display:block}
+  .add-cover-btn,.small-btn{background:var(--accent);color:#fff;border:none;border-radius:8px;padding:.3rem .5rem;font-size:.8rem;cursor:pointer}
+  .small-btn{padding:.2rem .4rem}
+  button:hover, .add-cover-btn:hover, .small-btn:hover{filter:brightness(.95)}
+  /* eraser icon styling: grayscale + 150% brightness */
+  button.eraser-btn{background:transparent;border:none;padding:0 .1rem;cursor:pointer}
+  button.eraser-btn svg{width:22px;height:22px;filter:grayscale(100%) brightness(150%);display:block}
+  .issue .meta{display:flex;gap:.4rem;margin-top:.25rem}
+  input[type="file"]{display:none}
+  .muted-note{font-size:.85rem;color:#666;margin-top:.25rem}
+</style>
+</head>
+<body>
+  <div class="app">
+    <img src="header.png" alt="Header (replace header.png)" class="header">
+    <h1>📚 My Comic Collection</h1>
+
+    <form id="addForm">
+      <label for="title">Comic Title:</label>
+      <input id="title" type="text" placeholder="e.g. Amazing Spider-Man" required>
+
+      <label for="issue">Issue Numbers (comma-separated; ranges allowed, e.g. 1-30, 200, 205):</label>
+      <input id="issue" type="text" placeholder="e.g. 1-3, 5, 7-9" required>
+
+      <button type="submit">Add Title / Issues</button>
+      <div class="muted-note">Tip: prefix a title with <code>~</code>, <code>_</code> or <code>zzz</code> to push it to the bottom.</div>
+    </form>
+
+    <div class="tools">
+      <button id="exportBtn" title="Export collection JSON">Export Collection</button>
+      <button id="importBtn" title="Import collection JSON">Import Collection</button>
+      <input id="importFile" type="file" accept=".json">
+    </div>
+
+    <div id="collection"></div>
+  </div>
+
+<script>
+/* ------------------- Data ------------------- */
+const STORAGE_KEY = "comicCollection";
+let collection = JSON.parse(localStorage.getItem(STORAGE_KEY) || "{}");
+
+const collectionDiv = document.getElementById("collection");
+const form = document.getElementById("addForm");
+const importFile = document.getElementById("importFile");
+
+/* ------------------- Helpers ------------------- */
+function saveCollection(){
+  try{
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(collection));
+  }catch(err){
+    console.error("Save failed:", err);
+  }
+}
+
+function parseIssues(input){
+  if(!input || typeof input !== "string") return [];
+  const out = [];
+  input.split(",").forEach(item=>{
+    const s = item.trim();
+    if(!s) return;
+    const m = s.match(/^(\d+)\s*-\s*(\d+)$/);
+    if(m){
+      const start = parseInt(m[1],10), end = parseInt(m[2],10);
+      if(isNaN(start)||isNaN(end)||start>end) return;
+      for(let i=start;i<=end;i++) out.push(i.toString());
+    } else {
+      out.push(s);
+    }
+  });
+  return out;
+}
+
+function sortIssues(arr){
+  return arr.sort((a,b)=>{
+    const A = a.number.match(/^(\d+)/), B = b.number.match(/^(\d+)/);
+    const aVal = A ? parseInt(A[1],10) : a.number;
+    const bVal = B ? parseInt(B[1],10) : b.number;
+    if(typeof aVal === "number" && typeof bVal === "number"){
+      if(aVal !== bVal) return aVal - bVal;
+      return a.number.replace(/^\d+/,"").localeCompare(b.number.replace(/^\d+/,""));
+    }
+    return a.number.localeCompare(b.number);
+  });
+}
+
+/* titles sorting with bottom-prefix support (~, _, zzz) */
+function sortedTitles(){
+  return Object.keys(collection).sort((a,b)=>{
+    const aL=a.toLowerCase(), bL=b.toLowerCase();
+    const aBottom = aL.startsWith("~") || aL.startsWith("_") || aL.startsWith("zzz");
+    const bBottom = bL.startsWith("~") || bL.startsWith("_") || bL.startsWith("zzz");
+    if(aBottom && !bBottom) return 1;
+    if(!aBottom && bBottom) return -1;
+    return a.localeCompare(b);
+  });
+}
+
+/* ------------------- Render ------------------- */
+function renderCollection(){
+  collectionDiv.innerHTML = "";
+
+  // cleanup empty lists
+  Object.keys(collection).forEach(t=>{
+    if(!Array.isArray(collection[t]) || collection[t].length === 0){
+      delete collection[t];
+    }
+  });
+
+  const titles = sortedTitles();
+  titles.forEach(title=>{
+    // ensure sorted issues array
+    collection[title] = sortIssues(collection[title]);
+
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = title;
+
+    // button group
+    const btnGroup = document.createElement("div");
+    btnGroup.className = "button-group";
+
+    const editBtn = document.createElement("button");
+    editBtn.className = "edit-title-btn";
+    editBtn.textContent = "Edit Title";
+    editBtn.addEventListener("click", (e)=>{
+      e.stopPropagation();
+      const newTitle = prompt("Edit title:", title);
+      if(newTitle && newTitle.trim() !== "" && newTitle !== title){
+        collection[newTitle.trim()] = collection[title];
+        delete collection[title];
+        saveCollection();
+        renderCollection();
+      }
+    });
+
+    const addIssuesBtn = document.createElement("button");
+    addIssuesBtn.className = "add-issues-btn";
+    addIssuesBtn.textContent = "Add Issues";
+    addIssuesBtn.addEventListener("click", (e)=>{
+      e.stopPropagation();
+      const input = prompt("Enter issue numbers (comma-separated, ranges allowed):");
+      if(!input) return;
+      const nums = parseIssues(input);
+      nums.forEach(n => {
+        if(!collection[title].some(it=>it.number === n)){
+          collection[title].push({ number: n, owned: false, thumbnail: "" });
+        }
+      });
+      collection[title] = sortIssues(collection[title]);
+      saveCollection(); renderCollection();
+    });
+
+    btnGroup.appendChild(editBtn);
+    btnGroup.appendChild(addIssuesBtn);
+    summary.appendChild(btnGroup);
+    details.appendChild(summary);
+
+    // issues grid
+    const grid = document.createElement("div");
+    grid.className = "issues-grid";
+
+    collection[title].forEach((issue, index) => {
+      const card = document.createElement("div");
+      card.className = "issue";
+
+      // header: number + checkbox left, eraser right
+      const header = document.createElement("div");
+      header.className = "issue-header";
+
+      const left = document.createElement("div");
+      left.className = "left";
+
+      const numberSpan = document.createElement("span");
+      numberSpan.className = "number";
+      numberSpan.textContent = issue.number;
+
+      const checkbox = document.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.checked = Boolean(issue.owned);
+      checkbox.addEventListener("change", ()=>{
+        issue.owned = checkbox.checked;
+        if(img) img.style.filter = issue.owned ? "none" : "grayscale(100%) brightness(150%)";
+        saveCollection();
+      });
+
+      left.appendChild(numberSpan);
+      left.appendChild(checkbox);
+      header.appendChild(left);
+
+      // eraser/delete
+      const delBtn = document.createElement("button");
+      delBtn.className = "eraser-btn";
+      delBtn.title = `Delete issue ${issue.number}`;
+      delBtn.innerHTML = `
+        <svg viewBox="0 0 122.88 103.38" xmlns="http://www.w3.org/2000/svg">
+          <path d="M27.66,93.53h32.49l9.1-9.08c1.4-1.4,1.41-3.7,0.01-5.1l-27.02-27.1c-1.4-1.4-3.7-1.41-5.1-0.01L14.3,75.03
+            c-1.41,1.4-1.41,3.7-0.01,5.1L27.66,93.53z M71.03,93.53h51.84v9.85H61.16H50.28h-12.8H25.7h-0.35L1.05,79.01
+            c-1.4-1.4-1.4-3.7,0.01-5.1L74.11,1.05c1.41-1.4,3.7-1.4,5.1,0.01l39.62,39.72c1.4,1.4,1.4,3.7-0.01,5.1L71.03,93.53z"/>
+        </svg>`;
+      delBtn.addEventListener("click", ()=>{
+        if(!confirm(`Delete issue ${issue.number}?`)) return;
+        collection[title] = collection[title].filter(it => it.number !== issue.number);
+        if(collection[title].length === 0) delete collection[title];
+        saveCollection();
+        renderCollection();
+      });
+
+      header.appendChild(delBtn);
+      card.appendChild(header);
+
+      // image
+      const img = document.createElement("img");
+      img.alt = `${title} #${issue.number}`;
+      img.src = issue.thumbnail || "";
+      img.style.display = issue.thumbnail ? "block" : "none";
+      img.style.filter = issue.owned ? "none" : "grayscale(100%) brightness(150%)";
+
+      // add-cover button (URL)
+      const addCoverBtn = document.createElement("button");
+      addCoverBtn.className = "add-cover-btn";
+      addCoverBtn.textContent = issue.thumbnail ? "Change Cover" : "Add Cover";
+      addCoverBtn.addEventListener("click", ()=>{
+        // offer choice: Enter URL or Upload
+        const choice = confirm("Press OK to paste a cover URL. Press Cancel to upload an image file from your device.");
+        if(choice){
+          const url = prompt("Enter image URL (http/https):");
+          if(url && url.trim() !== ""){
+            issue.thumbnail = url.trim();
+            img.src = issue.thumbnail;
+            img.style.display = "block";
+            addCoverBtn.textContent = "Change Cover";
+            saveCollection();
+          }
+        } else {
+          // trigger hidden file input for uploads (create one-time)
+          const fileIn = document.createElement("input");
+          fileIn.type = "file";
+          fileIn.accept = "image/*";
+          fileIn.addEventListener("change", (ev)=>{
+            const f = ev.target.files[0];
+            if(!f) return;
+            const reader = new FileReader();
+            reader.onload = (e)=>{
+              issue.thumbnail = e.target.result; // data URL
+              img.src = issue.thumbnail;
+              img.style.display = "block";
+              addCoverBtn.textContent = "Change Cover";
+              saveCollection();
+            };
+            reader.readAsDataURL(f);
+          });
+          fileIn.click();
+        }
+      });
+
+      // small edit issue number button
+      const editIssueBtn = document.createElement("button");
+      editIssueBtn.className = "small-btn";
+      editIssueBtn.textContent = "Edit";
+      editIssueBtn.title = "Edit issue number";
+      editIssueBtn.addEventListener("click", ()=>{
+        const newNum = prompt("Edit issue number:", issue.number);
+        if(newNum && newNum.trim() !== "" && newNum !== issue.number){
+          if(collection[title].some(it => it.number === newNum.trim())){
+            alert("That issue number already exists.");
+            return;
+          }
+          issue.number = newNum.trim();
+          collection[title] = sortIssues(collection[title]);
+          saveCollection();
+          renderCollection();
+        }
+      });
+
+      // append image and controls
+      card.appendChild(img);
+      const metaRow = document.createElement("div");
+      metaRow.className = "meta";
+      metaRow.appendChild(addCoverBtn);
+      metaRow.appendChild(editIssueBtn);
+      card.appendChild(metaRow);
+
+      grid.appendChild(card);
+    });
+
+    details.appendChild(grid);
+    collectionDiv.appendChild(details);
+  });
+
+  // final save after possible cleanup
+  saveCollection();
+}
+
+/* ------------------- Form submit ------------------- */
+form.addEventListener("submit", (e)=>{
+  e.preventDefault();
+  const title = (document.getElementById("title").value || "").trim();
+  const issueInput = (document.getElementById("issue").value || "").trim();
+  if(!title || !issueInput) return;
+  if(!collection[title]) collection[title] = [];
+  const nums = parseIssues(issueInput);
+  nums.forEach(n=>{
+    if(!collection[title].some(it => it.number === n)){
+      collection[title].push({ number: n, owned: false, thumbnail: "" });
+    }
+  });
+  collection[title] = sortIssues(collection[title]);
+  saveCollection();
+  renderCollection();
+  form.reset();
+});
+
+/* ------------------- Export / Import ------------------- */
+document.getElementById("exportBtn").addEventListener("click", ()=>{
+  const dataStr = JSON.stringify(collection, null, 2);
+  const blob = new Blob([dataStr], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = "comic_collection.json";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+});
+
+document.getElementById("importBtn").addEventListener("click", ()=> importFile.click());
+importFile.addEventListener("change", (ev)=>{
+  const f = ev.target.files[0];
+  if(!f) return;
+  const reader = new FileReader();
+  reader.onload = (e)=>{
+    try{
+      const imported = JSON.parse(e.target.result);
+      if(imported && typeof imported === "object"){
+        collection = imported;
+        saveCollection();
+        renderCollection();
+        alert("Collection imported successfully.");
+      } else {
+        alert("Invalid JSON file.");
+      }
+    }catch(err){
+      alert("Import failed: " + err);
+    }
+  };
+  reader.readAsText(f);
+});
+
+/* ------------------- Initial render ------------------- */
+renderCollection();
+</script>
+</body>
+</html>
